@@ -24,6 +24,7 @@ from django.db import transaction
 from apps.campaigns.models import CampaignCategory
 from apps.identity.choices import UserRole
 from apps.identity.models import User
+from apps.identity.validators import normalize_phone
 
 # دسته‌های رسمی؛ نامک و آیکون عیناً با نگاشت فرانت هم‌خوان است
 # (src/components/ui/category-icon.tsx).
@@ -79,14 +80,23 @@ class Command(BaseCommand):
     help = "ایجاد مدیر ارشد (کارمند) و هفت دسته‌بندی رسمی حرکت‌ها"
 
     def add_arguments(self, parser: Any) -> None:
-        parser.add_argument("--phone", required=True, help="شماره موبایل مدیر، مثل 09121234567")
-        parser.add_argument("--password", required=True, help="گذرواژهٔ ورود پنل ادمین")
+        parser.add_argument(
+            "--phone",
+            default="",
+            help="شماره موبایل مدیر، مثل 09121234567 (یا +98912…؛ خودکار استاندارد می‌شود)",
+        )
+        parser.add_argument("--password", default="", help="گذرواژهٔ ورود پنل ادمین")
         parser.add_argument("--first-name", default="مدیر", help="نام")
         parser.add_argument("--last-name", default="سامانه", help="نام خانوادگی")
         parser.add_argument(
             "--promote-only",
             action="store_true",
             help="فقط نقش کاربر موجود را ارتقا بده (گذرواژه را عوض نکن)",
+        )
+        parser.add_argument(
+            "--list",
+            action="store_true",
+            help="فقط فهرست کاربران کارمند موجود را چاپ کن و خارج شو (برای عیب‌یابی ورود)",
         )
         parser.add_argument(
             "--deactivate-others",
@@ -97,16 +107,61 @@ class Command(BaseCommand):
             ),
         )
 
+    def _list_staff(self) -> None:
+        staff = User.objects.filter(is_staff=True).order_by("-created_at")
+        if not staff:
+            self.stdout.write(
+                self.style.WARNING("هیچ کاربر کارمندی وجود ندارد؛ با همین فرمان یکی بسازید.")
+            )
+            return
+        self.stdout.write(self.style.SUCCESS(f"{len(staff)} کاربر کارمند:"))
+        for user in staff:
+            self.stdout.write(
+                f"  • {user.phone}  |  نقش: {user.role}  |  staff={user.is_staff}"
+                f"  |  superuser={user.is_superuser}  |  فعال={user.is_active}"
+                f"  |  گذرواژه دارد: {user.has_usable_password()}"
+            )
+
     @transaction.atomic
     def handle(self, *args: Any, **options: Any) -> None:
         del args
-        phone = str(options["phone"]).strip()
+        if options["list"]:
+            self._list_staff()
+            return
+
+        raw_phone = str(options["phone"]).strip()
         password = str(options["password"])
+        if not raw_phone or not password:
+            raise CommandError(
+                "برای ساخت مدیر، هم --phone و هم --password لازم است "
+                "(برای دیدن کاربران موجود: --list)."
+            )
+        try:
+            phone = normalize_phone(raw_phone)
+        except Exception as exc:  # noqa: BLE001 — پیام دامنه به خطای فرمان تبدیل می‌شود
+            raise CommandError(f"شمارهٔ موبایل نامعتبر است: {exc}") from exc
         if len(password) < 8:
             raise CommandError("گذرواژه باید دست‌کم ۸ کاراکتر باشد.")
 
+        # نسخه‌های دیگرِ همان شماره که ممکن است قبلاً ذخیره شده باشند
+        variants = {
+            raw_phone,
+            phone,
+            "0" + phone[1:] if phone.startswith("0") else phone,
+            "+98" + phone[1:],
+            "98" + phone[1:],
+            phone[1:],
+        }
+
+        existing = User.objects.filter(phone__in=variants).first()
+        clash = User.objects.filter(phone=phone).exclude(pk=getattr(existing, "pk", None))
+        if existing and clash.exists():
+            raise CommandError(
+                f"دو رکورد با شمارهٔ یکسان وجود دارد («{existing.phone}» و «{phone}»). "
+                "ابتدا رکورد تکراری را از پنل جنگو حذف کنید."
+            )
         user, created = User.objects.get_or_create(
-            phone=phone,
+            phone=existing.phone if existing else phone,
             defaults={
                 "first_name": options["first_name"],
                 "last_name": options["last_name"],
@@ -116,6 +171,14 @@ class Command(BaseCommand):
                 "is_active": True,
             },
         )
+
+        if existing and existing.phone != phone:
+            # شمارهٔ ذخیره‌شده با قالب استاندارد یکی نیست؛ همان رکورد اصلاح می‌شود
+            # تا «ورود با 09xxxxxxxxx» قطعاً کار کند.
+            user.phone = phone
+            self.stdout.write(
+                self.style.WARNING(f"شمارهٔ ذخیره‌شده از «{existing.phone}» به «{phone}» اصلاح شد.")
+            )
 
         if not created:
             user.role = UserRole.SUPER_ADMIN
@@ -136,6 +199,7 @@ class Command(BaseCommand):
                 f"(نقش {user.role}، staff={user.is_staff})"
             )
         )
+        self.stdout.write(f"ورود به پنل با همین شماره: {user.phone}")
 
         official_slugs = {spec["slug"] for spec in CATEGORIES}
         for spec in CATEGORIES:
