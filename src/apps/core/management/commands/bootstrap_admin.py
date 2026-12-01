@@ -88,6 +88,14 @@ class Command(BaseCommand):
             action="store_true",
             help="فقط نقش کاربر موجود را ارتقا بده (گذرواژه را عوض نکن)",
         )
+        parser.add_argument(
+            "--deactivate-others",
+            action="store_true",
+            help=(
+                "همهٔ دسته‌بندی‌هایی که در فهرست رسمی نیستند غیرفعال کن تا صفحهٔ "
+                "حرکت‌ها فقط همان هفت دسته را نشان دهد (حرکت‌های موجود دست‌نخورده می‌مانند)"
+            ),
+        )
 
     @transaction.atomic
     def handle(self, *args: Any, **options: Any) -> None:
@@ -129,6 +137,7 @@ class Command(BaseCommand):
             )
         )
 
+        official_slugs = {spec["slug"] for spec in CATEGORIES}
         for spec in CATEGORIES:
             category, cat_created = CampaignCategory.objects.update_or_create(
                 slug=spec["slug"],
@@ -141,6 +150,18 @@ class Command(BaseCommand):
             )
             self.stdout.write(
                 f"  {'＋' if cat_created else '↻'} {category.title}  ({category.slug})"
+            )
+
+        if options["deactivate_others"]:
+            stale = CampaignCategory.objects.exclude(slug__in=official_slugs).filter(is_active=True)
+            count = 0
+            for category in stale:
+                category.is_active = False
+                category.save(update_fields=["is_active"])
+                count += 1
+                self.stdout.write(f"  − غیرفعال شد: {category.title}  ({category.slug})")
+            self.stdout.write(
+                self.style.SUCCESS(f"{count} دسته‌بندی خارج از فهرست رسمی غیرفعال شد.")
             )
 
         self.stdout.write("")
