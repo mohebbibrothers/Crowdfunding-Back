@@ -22,8 +22,8 @@ from django.core.management.base import BaseCommand, CommandError
 from django.db import transaction
 
 from apps.campaigns.models import CampaignCategory
-from apps.identity.choices import UserRole
 from apps.core.errors import ValidationError as DomainValidationError
+from apps.identity.choices import UserRole
 from apps.identity.models import User
 from apps.identity.validators import normalize_phone
 
