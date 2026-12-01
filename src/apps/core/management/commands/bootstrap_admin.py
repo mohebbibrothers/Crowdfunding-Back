@@ -155,8 +155,10 @@ class Command(BaseCommand):
         }
 
         existing = User.objects.filter(phone__in=variants).first()
-        clash = User.objects.filter(phone=phone).exclude(pk=getattr(existing, "pk", None))
-        if existing and clash.exists():
+        clash_qs = User.objects.filter(phone=phone)
+        if existing is not None:
+            clash_qs = clash_qs.exclude(pk=existing.pk)
+        if existing is not None and clash_qs.exists():
             raise CommandError(
                 f"دو رکورد با شمارهٔ یکسان وجود دارد («{existing.phone}» و «{phone}»). "
                 "ابتدا رکورد تکراری را از پنل جنگو حذف کنید."
