@@ -23,6 +23,7 @@ from django.db import transaction
 
 from apps.campaigns.models import CampaignCategory
 from apps.identity.choices import UserRole
+from apps.core.errors import ValidationError as DomainValidationError
 from apps.identity.models import User
 from apps.identity.validators import normalize_phone
 
@@ -138,7 +139,7 @@ class Command(BaseCommand):
             )
         try:
             phone = normalize_phone(raw_phone)
-        except Exception as exc:  # noqa: BLE001 — پیام دامنه به خطای فرمان تبدیل می‌شود
+        except DomainValidationError as exc:
             raise CommandError(f"شمارهٔ موبایل نامعتبر است: {exc}") from exc
         if len(password) < 8:
             raise CommandError("گذرواژه باید دست‌کم ۸ کاراکتر باشد.")
