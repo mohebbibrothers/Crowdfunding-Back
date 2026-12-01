@@ -1,0 +1,152 @@
+"""راه‌اندازی مدیر ارشد و دسته‌بندی‌های رسمی — یک‌بار روی هاست اجرا می‌شود.
+
+نمونه:
+    python manage.py bootstrap_admin \
+        --phone 09121234567 --password 'Ramz-e-Ghavi-1404' \
+        --first-name مدیر --last-name سامانه
+
+کارهایی که انجام می‌دهد (همه تکرارپذیر و بی‌خطر برای اجرای دوباره):
+  ۱) کاربر کارمند با نقش «مدیر ارشد» را می‌سازد یا اگر بود، به‌روزش می‌کند.
+  ۲) هفت دسته‌بندی رسمی حرکت‌ها را می‌سازد یا اگر بودند، به‌روز می‌کند.
+  ۳) گزارش کوتاهی چاپ می‌کند تا از درستی کار مطمئن شوید.
+
+چرا فرمان و نه اسکریپت curl: در سرور، توکن ادمین وجود ندارد و ورود کارکنان
+نیازمند TOTP است؛ اما shell جنگو مستقیم به پایگاه داده دسترسی دارد.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from django.core.management.base import BaseCommand, CommandError
+from django.db import transaction
+
+from apps.campaigns.models import CampaignCategory
+from apps.identity.choices import UserRole
+from apps.identity.models import User
+
+# دسته‌های رسمی؛ نامک و آیکون عیناً با نگاشت فرانت هم‌خوان است
+# (src/components/ui/category-icon.tsx).
+CATEGORIES: list[dict[str, Any]] = [
+    {
+        "slug": "back-to-school",
+        "title": "بازگشت به تحصیل ترک‌تحصیلی‌ها",
+        "icon_name": "back-to-school",
+        "display_order": 10,
+    },
+    {
+        "slug": "sampad-talents",
+        "title": "هدایت دانش‌آموزان محروم نخبه به مدارس سمپاد",
+        "icon_name": "award",
+        "display_order": 20,
+    },
+    {
+        "slug": "employment",
+        "title": "ایجاد اشتغال برای محرومین",
+        "icon_name": "briefcase",
+        "display_order": 30,
+    },
+    {
+        "slug": "medical-camp",
+        "title": "برگزاری اردوی پزشکی در مناطق محروم",
+        "icon_name": "stethoscope",
+        "display_order": 40,
+    },
+    {
+        "slug": "sports-space",
+        "title": "ساخت فضای ورزشی در مناطق محروم",
+        "icon_name": "sports-hall",
+        "display_order": 50,
+    },
+    {
+        "slug": "school-building",
+        "title": "ساخت مدرسه در مناطق محروم",
+        "icon_name": "school-building",
+        "display_order": 60,
+    },
+    {
+        "slug": "mosque",
+        "title": "تجهیز و تکمیل ساخت مسجد",
+        "icon_name": "mosque",
+        "display_order": 70,
+    },
+]
+
+
+class Command(BaseCommand):
+    """ساخت/به‌روزرسانی مدیر ارشد و دسته‌بندی‌های رسمی."""
+
+    help = "ایجاد مدیر ارشد (کارمند) و هفت دسته‌بندی رسمی حرکت‌ها"
+
+    def add_arguments(self, parser: Any) -> None:
+        parser.add_argument("--phone", required=True, help="شماره موبایل مدیر، مثل 09121234567")
+        parser.add_argument("--password", required=True, help="گذرواژهٔ ورود پنل ادمین")
+        parser.add_argument("--first-name", default="مدیر", help="نام")
+        parser.add_argument("--last-name", default="سامانه", help="نام خانوادگی")
+        parser.add_argument(
+            "--promote-only",
+            action="store_true",
+            help="فقط نقش کاربر موجود را ارتقا بده (گذرواژه را عوض نکن)",
+        )
+
+    @transaction.atomic
+    def handle(self, *args: Any, **options: Any) -> None:
+        del args
+        phone = str(options["phone"]).strip()
+        password = str(options["password"])
+        if len(password) < 8:
+            raise CommandError("گذرواژه باید دست‌کم ۸ کاراکتر باشد.")
+
+        user, created = User.objects.get_or_create(
+            phone=phone,
+            defaults={
+                "first_name": options["first_name"],
+                "last_name": options["last_name"],
+                "role": UserRole.SUPER_ADMIN,
+                "is_staff": True,
+                "is_superuser": True,
+                "is_active": True,
+            },
+        )
+
+        if not created:
+            user.role = UserRole.SUPER_ADMIN
+            user.is_staff = True
+            user.is_superuser = True
+            user.is_active = True
+            if not options["promote_only"]:
+                user.set_password(password)
+            user.save()
+
+        if created and not options["promote_only"]:
+            user.set_password(password)
+            user.save(update_fields=["password"])
+
+        self.stdout.write(
+            self.style.SUCCESS(
+                f"{'ساخته شد' if created else 'به‌روز شد'}: {user.phone} "
+                f"(نقش {user.role}، staff={user.is_staff})"
+            )
+        )
+
+        for spec in CATEGORIES:
+            category, cat_created = CampaignCategory.objects.update_or_create(
+                slug=spec["slug"],
+                defaults={
+                    "title": spec["title"],
+                    "icon_name": spec["icon_name"],
+                    "display_order": spec["display_order"],
+                    "is_active": True,
+                },
+            )
+            self.stdout.write(
+                f"  {'＋' if cat_created else '↻'} {category.title}  ({category.slug})"
+            )
+
+        self.stdout.write("")
+        self.stdout.write(
+            self.style.WARNING(
+                "گام بعدی: ورود به /admin سایت با همین شماره و گذرواژه، سپس ثبت "
+                "اپلیکیشن Authenticator با QR (الزام TOTP برای کارکنان)."
+            )
+        )
